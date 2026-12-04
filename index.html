@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; manifest-src 'self'; worker-src 'self'; img-src 'self'">
+<link rel="manifest" href="manifest.json">
+<title>Meri Yaadein</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#f4f4f7;color:#1b1b1f}
+input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:10px;border:1px solid #bbb}
+button{background:#3b4cca;color:#fff;border:0}
+.card{background:#fff;padding:12px;border-radius:10px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.card button{background:#b3261e;width:auto;padding:6px 12px}
+small{color:#666}
+</style>
+</head>
+<body>
+<h2>Meri Yaadein</h2>
+<p id="msg" role="status"></p>
+<div id="lock">
+  <input id="pass" type="password" placeholder="Apna password likho">
+  <button id="open">Kholo / Naya banao</button>
+  <small>Password bhool gaye to data wapas nahi milega.</small>
+  <p><small>Backup se wapas laana ho: password likho, phir file chuno.</small></p>
+  <input id="file" type="file" accept=".json">
+</div>
+<div id="app" hidden>
+  <textarea id="text" rows="3" placeholder="Jo yaad rakhna hai, likho"></textarea>
+  <button id="add">Save</button>
+  <input id="search" placeholder="Search">
+  <div id="list"></div>
+  <button id="backup">Backup download karo</button>
+  <button id="change">Password badlo</button>
+  <button id="close">Lock karo</button>
+</div>
+<script>
+const KEY='meri_yaadein_v1', $=id=>document.getElementById(id);
+const enc=new TextEncoder(), dec=new TextDecoder();
+let key=null, salt=null, items=[];
+const say=t=>$('msg').textContent=t;
+const b64=u=>{let s='';u.forEach(c=>s+=String.fromCharCode(c));return btoa(s)};
+const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function derive(pass,s){
+  const base=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt:s,iterations:310000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function seal(list){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(JSON.stringify(list)));
+  return JSON.stringify({salt:b64(salt),iv:b64(iv),data:b64(new Uint8Array(data))});
+}
+async function unseal(raw,pass){
+  const o=JSON.parse(raw), s=unb64(o.salt), k=await derive(pass,s);
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(o.iv)},k,unb64(o.data));
+  return {k,s,list:JSON.parse(dec.decode(plain))};
+}
+async function save(list){
+  try{localStorage.setItem(KEY,await seal(list));items=list;show();return true}
+  catch(e){say('Save nahi hua. Dusre browser mein kholkar dekho.');return false}
+}
+function show(){
+  const q=$('search').value.toLowerCase();
+  $('list').textContent='';
+  items.filter(i=>i.text.toLowerCase().includes(q)).slice().reverse().forEach(i=>{
+    const c=document.createElement('div');c.className='card';
+    const t=document.createElement('div');t.textContent=i.text;
+    const d=document.createElement('small');d.textContent=i.date+' ';
+    const x=document.createElement('button');x.textContent='Delete';
+    x.onclick=()=>{if(confirm('Delete karein?'))save(items.filter(a=>a!==i))};
+    c.append(t,d,x);$('list').append(c);
+  });
+}
+function enter(){$('pass').value='';$('lock').hidden=true;$('app').hidden=false;say('');show()}
+$('open').onclick=async()=>{
+  const p=$('pass').value;
+  if(p.length<6)return say('Password chhota hai.');
+  try{
+    const raw=localStorage.getItem(KEY);
+    if(raw){const r=await unseal(raw,p);key=r.k;salt=r.s;items=r.list;enter()}
+    else{
+      const m=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveBits']);
+      const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode('meri-yaadein-check'),iterations:310000,hash:'SHA-256'},m,256);
+      if([...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join('')!=='978d71213e1dd2c0227f0336dc7e75385577e8de5922d845efe02902785a02c7')return say('Password galat hai.');
+      if(prompt('Naya password dobara likho')!==p)return say('Password match nahi hua.');
+      salt=crypto.getRandomValues(new Uint8Array(16));key=await derive(p,salt);
+      if(await save([]))enter();
+    }
+  }catch(e){say('Nahi khula: password galat hai ya browser support nahi karta.')}
+};
+$('file').onchange=async e=>{
+  const f=e.target.files[0], p=$('pass').value;e.target.value='';
+  if(!f)return;
+  if(!p)return say('Pehle backup ka password likho.');
+  try{
+    const r=await unseal(await f.text(),p);
+    if(localStorage.getItem(KEY)&&!confirm('Maujooda data backup se badal jayega. Theek hai?'))return;
+    key=r.k;salt=r.s;
+    if(await save(r.list))enter();
+  }catch(err){say('Backup nahi khula. Password ya file check karo.')}
+};
+$('add').onclick=async()=>{
+  const t=$('text').value.trim();if(!t)return;
+  if(await save([...items,{text:t,date:new Date().toLocaleString('en-IN')}])){$('text').value='';say('Save ho gaya.')}
+};
+$('search').oninput=show;
+$('backup').onclick=async()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([await seal(items)],{type:'application/json'}));
+  a.download='yaadein-backup.json';a.click();
+};
+$('change').onclick=async()=>{
+  const old=prompt('Purana password likho');if(old===null)return;
+  try{await unseal(localStorage.getItem(KEY),old)}catch(e){return say('Purana password galat hai.')}
+  const n=prompt('Naya password (kam se kam 6 akshar)');if(n===null)return;
+  if(n.length<6)return say('Password chhota hai.');
+  if(prompt('Naya password dobara likho')!==n)return say('Password match nahi hua.');
+  const oldKey=key, oldSalt=salt;
+  salt=crypto.getRandomValues(new Uint8Array(16));key=await derive(n,salt);
+  if(await save(items))say('Password badal gaya. Naya backup bhi download kar lo.');
+  else{key=oldKey;salt=oldSalt}
+};
+$('close').onclick=()=>location.reload();
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
